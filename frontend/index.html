@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Post Tracker</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🪐</text></svg>">
+    <link rel="stylesheet" href="style.css?v=20260601-1">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="toast-container"></div>
+    
+    <div class="app-container">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <span class="logo-icon">🪐</span>
+                    <h1>Post Tracker</h1>
+                </div>
+            </div>
+            
+            <div class="sidebar-nav">
+                <ul class="nav-menu" id="main-nav">
+                    <li class="nav-item active" data-page="feed" data-i18n="nav.feed">Feed</li>
+                    <li class="nav-item" data-page="sources" data-i18n="nav.sources">Sources</li>
+                    <li class="nav-item" data-page="readlater" data-i18n="nav.readLater">Read Later</li>
+                    <li class="nav-item" data-page="folders" data-i18n="nav.folders">Favorites</li>
+                    <li class="nav-item" data-page="tasks" data-i18n="nav.tasks">Tasks</li>
+                    <li class="nav-item" data-page="settings" data-i18n="nav.settings">Settings</li>
+                </ul>
+            </div>
+            
+            <div class="sidebar-footer">
+                <div class="local-data-status mb-4">
+                    <p class="text-sm" data-i18n="sidebar.localData">Local data</p>
+                    <p class="text-dim text-sm"><span data-i18n="sidebar.lastSync">Last sync:</span> <span id="last-sync-time" data-i18n="common.neverSynced">Never synced</span></p>
+                </div>
+                <button id="btn-sync-all" class="btn btn-outline w-full">
+                    <span class="icon">🔄</span> <span data-i18n="common.sync">Sync</span>
+                </button>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- PAGE: FEED (更新流) -->
+            <div id="page-feed" class="page-view active">
+                <header class="search-header feed-toolbar glass-panel">
+                    <div class="feed-toolbar-row">
+                        <div class="search-box feed-search-box">
+                            <span class="search-icon">🔍</span>
+                            <input type="text" id="search-input" placeholder="Search items by keyword..." data-i18n-placeholder="feed.searchPlaceholder" autocomplete="off">
+                            <button id="btn-search" class="btn btn-glow" data-i18n="common.search">Search</button>
+                        </div>
+                        <div class="filter-group feed-filter">
+                            <label data-i18n="common.platform">Platform</label>
+                            <select id="filter-platform">
+                                <option value="all" data-i18n="common.all">All</option>
+                                <option value="patreon">Patreon</option>
+                                <option value="rss">RSS</option>
+                                <option value="youtube">YouTube</option>
+                                <option value="github">GitHub</option>
+                            </select>
+                        </div>
+                        <div class="filter-group feed-filter feed-filter-source">
+                            <label data-i18n="common.source">Source</label>
+                            <select id="filter-source">
+                                <option value="" data-i18n="common.all">All</option>
+                            </select>
+                        </div>
+                        <div class="filter-group feed-filter feed-filter-date">
+                            <label data-i18n="feed.dateRange">Date range</label>
+                            <div class="date-range-inputs">
+                                <input type="text" id="filter-start" placeholder="YYYY-MM-DD" data-i18n-placeholder="feed.datePlaceholder" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" autocomplete="off" readonly aria-haspopup="dialog">
+                                <span style="color:var(--text-dim);">-</span>
+                                <input type="text" id="filter-end" placeholder="YYYY-MM-DD" data-i18n-placeholder="feed.datePlaceholder" inputmode="numeric" pattern="\d{4}-\d{2}-\d{2}" autocomplete="off" readonly aria-haspopup="dialog">
+                            </div>
+                        </div>
+                        <div class="filter-group feed-filter">
+                            <label data-i18n="common.status">Status</label>
+                            <select id="filter-status">
+                                <option value="all" data-i18n="common.all">All</option>
+                                <option value="unread" data-i18n="feed.stateUnread">Unread</option>
+                                <option value="read" data-i18n="feed.stateRead">Read</option>
+                                <option value="later" data-i18n="feed.stateLater">Read Later</option>
+                                <option value="favorited" data-i18n="feed.stateFavorited">Favorited</option>
+                            </select>
+                        </div>
+                        <button id="btn-theme-toggle" class="theme-btn feed-theme-btn" title="Toggle theme" data-i18n-title="feed.toggleTheme">🌞</button>
+                    </div>
+                </header>
+
+                <div class="results-container" id="feed-results">
+                    <!-- Groups will be rendered here -->
+                </div>
+            </div>
+
+            <!-- OTHER PAGES (Placeholders for Task 6-11) -->
+            <div id="page-sources" class="page-view hidden">
+                <header class="template-page-header">
+                    <h2 data-i18n="sources.title">Source Management</h2>
+                    <button class="btn btn-outline" onclick="document.getElementById('modal-add').classList.remove('hidden')" data-i18n="sources.add">＋ Add Source</button>
+                </header>
+                <div class="template-page-body">
+                    <div class="template-panel">
+                        <table class="data-table template-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="common.platform">Platform</th>
+                                    <th data-i18n="sources.name">Source Name</th>
+                                    <th data-i18n="sources.lastSync">Last Sync</th>
+                                    <th data-i18n="common.status">Status</th>
+                                    <th data-i18n="sources.credentials">Credentials</th>
+                                    <th data-i18n="common.actions">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sources-table-body">
+                                <!-- Rendered via JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div id="page-readlater" class="page-view hidden">
+                <header class="template-page-header">
+                    <h2 data-i18n="readLater.title">Read Later</h2>
+                    <span class="template-count" id="readlater-count">0 records</span>
+                </header>
+                <div class="template-page-body" id="readlater-results">
+                    <!-- Read later items will be rendered here -->
+                </div>
+            </div>
+            <div id="page-folders" class="page-view hidden">
+                <div class="template-split-layout">
+                    <div class="folders-sidebar">
+                        <div class="folders-sidebar-header">
+                            <h3 data-i18n="folders.title">Folders</h3>
+                            <button id="btn-new-folder" class="btn btn-icon" title="New folder" data-i18n-title="folders.new">＋</button>
+                        </div>
+                        <ul id="folder-list-container" class="nav-menu">
+                            <!-- Folders rendered here -->
+                        </ul>
+                    </div>
+                    <div class="folders-content">
+                        <header class="template-page-header">
+                            <h2 id="folder-items-title" data-i18n="folders.select">Select a folder</h2>
+                        </header>
+                        <div class="template-page-body" id="folder-results">
+                            <div class="empty-state">✨ <span data-i18n="folders.selectHint">Choose a folder to view its items</span></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div id="page-tasks" class="page-view hidden">
+                <header class="template-page-header">
+                    <h2 data-i18n="tasks.title">Tasks</h2>
+                </header>
+                <div class="template-page-body template-stack">
+                    <section class="template-panel">
+                        <h3 class="template-section-title" data-i18n="tasks.syncTasks">Sync Tasks</h3>
+                        <div class="template-table-wrap">
+                            <table class="data-table template-table">
+                                <thead>
+                                    <tr><th data-i18n="tasks.name">Task Name</th><th data-i18n="common.status">Status</th><th data-i18n="tasks.progress">Progress</th><th data-i18n="tasks.size">Size</th><th data-i18n="tasks.startedAt">Started At</th><th data-i18n="common.actions">Actions</th></tr>
+                                </thead>
+                                <tbody id="tasks-sync-table-body">
+                                    <tr><td colspan="6" class="text-center text-dim" style="padding:24px;" data-i18n="tasks.noSync">No sync tasks</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                    <section class="template-panel">
+                        <h3 class="template-section-title" data-i18n="tasks.downloadTasks">Download Tasks</h3>
+                        <div class="template-table-wrap">
+                            <table class="data-table template-table">
+                                <thead>
+                                    <tr><th data-i18n="tasks.name">Task Name</th><th data-i18n="common.status">Status</th><th data-i18n="tasks.progress">Progress</th><th data-i18n="tasks.size">Size</th><th data-i18n="tasks.startedAt">Started At</th><th data-i18n="common.actions">Actions</th></tr>
+                                </thead>
+                                <tbody id="tasks-download-table-body">
+                                    <tr><td colspan="6" class="text-center text-dim" style="padding:24px;" data-i18n="tasks.noDownload">No download tasks</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+            </div>
+            <div id="page-settings" class="page-view hidden">
+                <div class="template-split-layout settings-layout">
+                    <div class="settings-sidebar">
+                        <ul class="nav-menu" id="settings-nav">
+                            <li class="nav-item active" data-setting="theme" data-i18n="settings.theme">Theme</li>
+                            <li class="nav-item" data-setting="download" data-i18n="settings.download">Download Directory</li>
+                            <li class="nav-item" data-setting="credentials" data-i18n="settings.credentials">Platform Credentials</li>
+                            <li class="nav-item" data-setting="network" data-i18n="settings.network">Proxy / Network</li>
+                            <li class="nav-item" data-setting="data" data-i18n="settings.data">Data Management</li>
+                            <li class="nav-item" data-setting="language" data-i18n="settings.language">Language</li>
+                            <li class="nav-item" data-setting="about" data-i18n="settings.about">About</li>
+                        </ul>
+                    </div>
+                    <div class="settings-content">
+                        <!-- Theme -->
+                        <div class="setting-section template-panel" id="setting-theme">
+                            <h2 data-i18n="settings.theme">Theme</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.themeDescription">Switch between light and dark appearance.</p>
+                            <button id="btn-page-theme-toggle" class="btn btn-outline" data-i18n="settings.toggleTheme">Toggle theme</button>
+                        </div>
+                        
+                        <!-- Download Path -->
+                        <div class="setting-section template-panel hidden" id="setting-download">
+                            <h2 data-i18n="settings.download">Download Directory</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.downloadDescription">Set the default directory for attachments and media.</p>
+                            <div class="input-group settings-form-row">
+                                <label data-i18n="settings.defaultDownloadRoot">Default download root</label>
+                                <input type="text" id="setting-global-dl-path" placeholder="Leave blank to use the project downloads directory" data-i18n-placeholder="settings.downloadPlaceholder">
+                                <button id="btn-save-dl-path" class="btn btn-outline" data-i18n="settings.savePath">Save Path</button>
+                            </div>
+                        </div>
+
+                        <!-- Platform Credentials -->
+                        <div class="setting-section template-panel hidden" id="setting-credentials">
+                            <h2 data-i18n="settings.credentials">Platform Credentials</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.credentialsDescription">Configure default access credentials for each platform.</p>
+                            <div id="platform-credential-list" class="template-stack">
+                                <div class="template-subpanel text-dim" data-i18n="settings.credentialsLoading">Loading platform credentials...</div>
+                            </div>
+                        </div>
+
+                        <!-- Proxy / Network -->
+                        <div class="setting-section template-panel hidden" id="setting-network">
+                            <h2 data-i18n="settings.network">Proxy / Network</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.networkDescription">Configure a proxy for sync and download requests.</p>
+                            <div class="template-subpanel settings-form-row">
+                                <label class="template-check-row">
+                                    <input type="checkbox" id="proxy-enabled">
+                                    <span data-i18n="settings.enableProxy">Enable application proxy</span>
+                                </label>
+                                <div class="input-group">
+                                    <label data-i18n="settings.proxyUrl">Proxy URL</label>
+                                    <input type="text" id="proxy-url" placeholder="Example: http://127.0.0.1:7897" data-i18n-placeholder="settings.proxyUrlPlaceholder">
+                                </div>
+                                <div class="input-group">
+                                    <label data-i18n="settings.proxyScope">Scope</label>
+                                    <select id="proxy-scope">
+                                        <option value="all" data-i18n="settings.proxyAll">Sync + Download</option>
+                                        <option value="sync" data-i18n="settings.proxySync">Sync only</option>
+                                        <option value="download" data-i18n="settings.proxyDownload">Download only</option>
+                                    </select>
+                                </div>
+                                <div class="text-sm text-dim" style="line-height:1.7; margin:12px 0 16px;">
+                                    <div data-i18n="settings.proxyHintMixed">For Clash Verge / Mihomo mixed-port: 7897, usually enter http://127.0.0.1:7897.</div>
+                                    <div data-i18n="settings.proxyHintSocks">For socks-port, enter socks5://127.0.0.1:port.</div>
+                                    <div data-i18n="settings.proxyHintSystem">If system proxy, TUN, and global mode already work, this setting is optional.</div>
+                                </div>
+                                <button id="btn-save-proxy" class="btn btn-outline" data-i18n="settings.saveProxy">Save Proxy Settings</button>
+                            </div>
+                        </div>
+
+                        <!-- Data Management -->
+                        <div class="setting-section template-panel hidden" id="setting-data">
+                            <h2 data-i18n="settings.data">Data Management</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.dataDescription">Back up or clean the local database.</p>
+                            <div class="template-actions">
+                                <button id="btn-export-db" class="btn btn-outline" data-i18n="settings.exportDb">Export Database</button>
+                                <button class="btn btn-outline" disabled data-i18n="settings.importDisabled">Import Database (not enabled yet)</button>
+                                <button class="btn btn-outline btn-danger" disabled data-i18n="settings.clearDisabled">Clear Local Data (not enabled yet)</button>
+                            </div>
+                        </div>
+                        
+                        <!-- Language -->
+                        <div class="setting-section template-panel hidden" id="setting-language">
+                            <h2 data-i18n="settings.language">Language</h2>
+                            <p class="text-dim mb-4" data-i18n="settings.languageDescription">Choose the interface language. Your selection is saved locally.</p>
+                            <div class="input-group settings-form-row">
+                                <label for="setting-language-select" data-i18n="settings.interfaceLanguage">Interface language</label>
+                                <select id="setting-language-select">
+                                    <option value="en-US">English</option>
+                                    <option value="zh-CN">简体中文</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- About -->
+                        <div class="setting-section template-panel hidden" id="setting-about">
+                            <h2 data-i18n="settings.about">About</h2>
+                            <p class="text-dim mb-2">Post Tracker v0.2</p>
+                            <p class="text-dim" data-i18n="settings.aboutDescription">A local-first multi-platform content source inbox and update archive.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Modals -->
+    <div id="modal-task-log" class="modal-overlay hidden">
+        <div class="modal glass-panel" style="max-width: 760px; width: 90%; max-height: 86vh; display:flex; flex-direction:column;">
+            <div class="modal-header">
+                <h2 id="task-log-title" data-i18n="tasks.log">Log</h2>
+                <button class="btn-close" onclick="closeModal('modal-task-log')">×</button>
+            </div>
+            <div class="modal-body" style="overflow-y:auto;">
+                <div id="task-log-content" class="text-sm"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-task-log')" data-i18n="common.close">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-sync-history" class="modal-overlay hidden">
+        <div class="modal glass-panel" style="max-width: 900px; width: 92%; max-height: 86vh; display:flex; flex-direction:column;">
+            <div class="modal-header">
+                <h2 id="sync-history-title" data-i18n="history.title">Sync History</h2>
+                <button class="btn-close" onclick="closeModal('modal-sync-history')">×</button>
+            </div>
+            <div class="modal-body" style="overflow-y:auto;">
+                <div id="sync-history-content" class="text-sm"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-sync-history')" data-i18n="common.close">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-platform-credential" class="modal-overlay hidden">
+        <div class="modal glass-panel" style="max-width: 680px; width: 90%;">
+            <div class="modal-header">
+                <h2 id="platform-credential-title" data-i18n="credential.edit">Edit Platform Credentials</h2>
+                <button class="btn-close" onclick="closeModal('modal-platform-credential')">×</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="input-platform-credential-platform">
+                <p id="platform-credential-description" class="text-sm text-dim mb-4"></p>
+                <div class="input-group">
+                    <label id="platform-credential-label">Cookie / Token</label>
+                    <textarea id="input-platform-credential-value" rows="8" placeholder="Paste access credentials for this platform" data-i18n-placeholder="credential.valuePlaceholder" style="width:100%; resize:vertical;"></textarea>
+                </div>
+                <p class="text-sm text-dim" data-i18n="credential.scopeHint">These credentials only apply to the selected platform.</p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-platform-credential')" data-i18n="common.cancel">Cancel</button>
+                <button class="btn btn-primary" id="btn-save-platform-credential" data-i18n="credential.save">Save Credentials</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-add" class="modal-overlay hidden">
+        <div class="modal glass-panel">
+            <div class="modal-header">
+                <h2 data-i18n="add.title">Add Subscription</h2>
+                <button class="btn-close" onclick="closeModal('modal-add')">×</button>
+            </div>
+            <div class="modal-body">
+                <p class="text-sm text-dim mb-4" data-i18n="add.description">Choose a platform and enter a source homepage, feed URL, or unique identifier.</p>
+                <div class="input-group">
+                    <label data-i18n="common.platform">Platform</label>
+                    <select id="input-source-platform">
+                        <option value="patreon">Patreon</option>
+                        <option value="rss">RSS</option>
+                        <option value="youtube">YouTube</option>
+                        <option value="github">GitHub</option>
+                    </select>
+                </div>
+                <div class="input-group">
+                    <label data-i18n="add.sourceInput">Source URL / Identifier</label>
+                    <input type="text" id="input-source-url" placeholder="Example: sample_creator or https://example.com/feed.xml" data-i18n-placeholder="add.sourcePlaceholder">
+                </div>
+                <div class="input-group">
+                    <label data-i18n="add.cookie">Source-specific Cookie (optional)</label>
+                    <input type="text" id="input-add-cookie" placeholder="Example: session_id=... (leave blank for public data)" data-i18n-placeholder="add.cookiePlaceholder">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-add')" data-i18n="common.cancel">Cancel</button>
+                <button class="btn btn-primary" id="btn-submit-add" data-i18n="add.confirm">Add Source</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Source Config Modal -->
+    <div id="modal-config" class="modal-overlay hidden">
+        <div class="modal glass-panel">
+            <div class="modal-header">
+                <h2 data-i18n="config.title">Advanced Configuration</h2>
+                <button class="btn-close" onclick="closeModal('modal-config')">×</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="input-config-cid">
+                <div class="input-group">
+                    <label data-i18n="config.authCookie">Auth Cookie (required for restricted media)</label>
+                    <input type="text" id="input-config-cookie" placeholder="session_id=...">
+                </div>
+                <div class="input-group">
+                    <label data-i18n="config.syncMode">Sync Mode</label>
+                    <select id="select-sync-mode">
+                        <option value="fast" data-i18n="config.fast">🚀 Fast (1-3 sec, max 5 pages)</option>
+                        <option value="safe" data-i18n="config.safe">🛡️ Safe (2-5 sec, max 1 page)</option>
+                        <option value="custom" data-i18n="config.custom">⚙️ Custom</option>
+                    </select>
+                </div>
+                <div id="custom-sync-fields" class="hidden">
+                    <div class="flex-row">
+                        <div class="input-group" style="flex:1; margin-right:8px;">
+                            <label data-i18n="config.minDelay">Minimum delay (seconds)</label>
+                            <input type="number" id="input-delay-min" step="0.1" value="1.0">
+                        </div>
+                        <div class="input-group" style="flex:1; margin-right:8px;">
+                            <label data-i18n="config.maxDelay">Maximum delay (seconds)</label>
+                            <input type="number" id="input-delay-max" step="0.1" value="3.0">
+                        </div>
+                        <div class="input-group" style="flex:1;">
+                            <label data-i18n="config.maxPages">Maximum pages</label>
+                            <input type="number" id="input-max-pages" value="5">
+                        </div>
+                    </div>
+                </div>
+                <div class="input-group">
+                    <label data-i18n="config.downloadPath">Source download path (overrides default)</label>
+                    <input type="text" id="input-download-path" placeholder="Example: D:\Post_Tracker\downloads\Example Source" data-i18n-placeholder="config.downloadPlaceholder">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-config')" data-i18n="common.cancel">Cancel</button>
+                <button class="btn btn-primary" id="btn-submit-config" data-i18n="config.save">Save Configuration</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Item Details Modal -->
+    <div id="modal-item-details" class="modal-overlay hidden">
+        <div class="modal glass-panel item-detail-modal">
+            <div class="modal-header item-detail-header">
+                <h2 data-i18n="detail.title">Item Details</h2>
+                <button class="btn-close" onclick="closeModal('modal-item-details')">×</button>
+            </div>
+            <div class="modal-body item-detail-body">
+                <section class="item-detail-preview">
+                    <div id="detail-thumb-wrapper" class="detail-thumb-frame">
+                        <img id="detail-thumb-img" alt="Cover image" data-i18n-alt="detail.coverAlt">
+                        <div id="detail-thumb-empty" class="text-dim text-sm" data-i18n="detail.noPreview">No preview image</div>
+                    </div>
+                    <div class="detail-preview-dots" aria-hidden="true">
+                        <span class="active"></span>
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                        <span></span>
+                    </div>
+                </section>
+
+                <section class="item-detail-info">
+                    <div class="detail-meta-row">
+                        <span data-i18n="detail.platform">Platform:</span>
+                        <strong id="detail-platform" data-i18n="common.unknownPlatform">Unknown platform</strong>
+                    </div>
+                    <div class="detail-meta-row">
+                        <span data-i18n="detail.source">Source:</span>
+                        <strong id="detail-source">Source</strong>
+                    </div>
+                    <div class="detail-meta-row">
+                        <span data-i18n="detail.publishedAt">Published:</span>
+                        <strong id="detail-date">2024-01-01</strong>
+                    </div>
+                    <div class="detail-meta-row detail-title-row">
+                        <span data-i18n="detail.itemTitle">Title:</span>
+                        <h1 id="detail-title">Item Title</h1>
+                    </div>
+                    <div class="detail-meta-row detail-summary-row">
+                        <span data-i18n="detail.summary">Summary:</span>
+                        <div id="detail-content"></div>
+                    </div>
+                    <div class="detail-meta-row">
+                        <span data-i18n="detail.tags">Tags:</span>
+                        <div id="detail-tags" class="detail-chip-list"></div>
+                    </div>
+                    <div class="detail-meta-row">
+                        <span data-i18n="detail.folders">Folders:</span>
+                        <div id="detail-folders" class="detail-chip-list text-dim text-sm"></div>
+                    </div>
+                </section>
+
+                <aside class="detail-attachments-panel">
+                    <div class="detail-panel-title" data-i18n="detail.attachments">Attachments / Media</div>
+                    <div id="detail-attachments-scroll" class="detail-attachments-scroll">
+                        <div id="detail-attachments" class="detail-attachments text-sm"></div>
+                    </div>
+                    <div id="detail-attachments-progress" class="detail-attachments-progress hidden">
+                        <div class="detail-attachments-progress-track">
+                            <div id="detail-attachments-progress-fill"></div>
+                        </div>
+                        <span id="detail-attachments-progress-text">0%</span>
+                    </div>
+                </aside>
+            </div>
+            <div class="modal-footer item-detail-footer">
+                <a id="detail-btn-open" href="#" target="_blank" class="btn btn-outline" data-i18n="common.openOriginal">Open Original ↗</a>
+                <button id="detail-btn-download" class="btn btn-outline" data-i18n="detail.download">Download Attachments</button>
+                <button id="detail-btn-collect" class="btn btn-outline" data-i18n="common.favorite">Favorite ☆</button>
+                <button id="detail-btn-readlater" class="btn btn-outline" data-i18n="common.readLater">Read Later</button>
+                <button id="detail-btn-read" class="btn btn-outline detail-read-btn" data-i18n="feed.stateRead">Read</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create Folder Modal -->
+    <div id="modal-create-folder" class="modal-overlay hidden">
+        <div class="modal glass-panel">
+            <div class="modal-header">
+                <h2 data-i18n="folders.create">Create Folder</h2>
+                <button class="btn-close" onclick="closeModal('modal-create-folder')">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="input-group">
+                    <label data-i18n="folders.name">Folder Name</label>
+                    <input type="text" id="input-new-folder-name" placeholder="Enter a name" data-i18n-placeholder="folders.namePlaceholder">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" onclick="closeModal('modal-create-folder')" data-i18n="common.cancel">Cancel</button>
+                <button class="btn btn-primary" onclick="submitCreateFolder()" data-i18n="folders.create">Create Folder</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add to Folder Modal -->
+    <div id="modal-add-to-folder" class="modal-overlay hidden">
+        <div class="modal glass-panel">
+            <div class="modal-header">
+                <h2 data-i18n="folders.addTo">Add to Folder</h2>
+                <button class="btn-close" onclick="closeModal('modal-add-to-folder')">×</button>
+            </div>
+            <div class="modal-body">
+                <div id="add-to-folder-list" style="max-height: 250px; overflow-y: auto; margin-bottom: 16px;">
+                    <!-- List of existing folders -->
+                </div>
+                
+                <div style="border-top: 1px solid var(--border-color); padding-top: 16px;">
+                    <p class="text-sm text-dim mb-2" data-i18n="folders.createAndAddHint">Or create a new folder and add this item</p>
+                    <div style="display: flex; gap: 8px;">
+                        <input type="text" id="input-quick-create-folder" placeholder="New folder name" data-i18n-placeholder="folders.newNamePlaceholder" style="flex: 1; padding: 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); background: var(--bg-base); color: var(--text-primary);">
+                        <button class="btn btn-primary" onclick="submitQuickCreateAndAdd()" data-i18n="folders.createAndAdd">Create and Add</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="i18n.js?v=20260601-2"></script>
+    <script src="main.js?v=20260601-2"></script>
+</body>
+</html>

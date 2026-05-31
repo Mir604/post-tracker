@@ -1,0 +1,43 @@
+# Python 虚拟环境
+.venv/
+venv/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 数据库
+data.db
+*.db
+*.db-journal*
+*.sqlite
+*.sqlite3
+
+# 环境变量
+.env
+
+# 压缩包
+*.zip
+*.rar
+*.7z
+
+# 临时目录
+scratch/
+
+# 本地开发文档
+AGENTS.md
+ARCHITECTURE_REVIEW.md
+archive/
+docs/*
+!docs/Post_Tracker_example_Feed_en.webp
+!docs/Post_Tracker_example_Feed_zh-CN.webp
+
+# 一次性迁移与维护脚本
+scripts/migrate_to_source.py
+scripts/cleanup_unsafe_rss_item_ids.py
+
+# 本地下载内容
+downloads/
+
+# 旧 Git 备份
+.git_backup_dirty/
