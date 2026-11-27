@@ -4,7 +4,6 @@ import json
 import time
 import urllib.parse
 from typing import List, Dict, Any, Optional
-from datetime import datetime
 import feedparser
 from curl_cffi import requests
 
@@ -15,6 +14,16 @@ def _proxy_options(proxy_url: Optional[str]) -> dict:
     if not proxy_url:
         return {}
     return {"proxies": {"http": proxy_url, "https": proxy_url}}
+
+
+def _parse_feed(content):
+    feed = feedparser.parse(content)
+    if not feed.entries:
+        if feed.bozo:
+            raise ValueError(f"XML 格式解析错误: {feed.bozo_exception}")
+        if not feed.version:
+            raise ValueError("响应中没有可识别的 RSS/Atom 订阅源")
+    return feed
 
 
 class RSSAdapter(BaseAdapter):
@@ -38,11 +47,13 @@ class RSSAdapter(BaseAdapter):
         return f"{self.platform_id}:{md5_hash}"
 
     def _get_item_id(self, source_id: str, entry: Dict[str, Any]) -> str:
+        title = entry.get("title", "")
+        date = entry.get("published") or entry.get("updated", "")
         raw_item_identity = (
             entry.get("id")
             or entry.get("guid")
             or entry.get("link")
-            or f"{entry.get('title', '')}:{entry.get('published', '') or entry.get('updated', '')}"
+            or (f"{title}:{date}" if title or date else None)
         )
         if not raw_item_identity:
             raw_item_identity = json.dumps(entry, sort_keys=True, ensure_ascii=False, default=str)
@@ -72,9 +83,7 @@ class RSSAdapter(BaseAdapter):
                 raise RuntimeError(f"请求 RSS 内容失败，HTTP 状态码: {r.status_code}")
                 
             # 解析 XML
-            feed_data = feedparser.parse(r.content)
-            if feed_data.bozo and not feed_data.entries:
-                raise ValueError(f"XML 格式解析错误: {feed_data.bozo_exception}")
+            feed_data = _parse_feed(r.content)
 
             feed_title = feed_data.feed.get("title", "").strip()
             if not feed_title:
@@ -118,9 +127,7 @@ class RSSAdapter(BaseAdapter):
             if r.status_code != 200:
                 raise RuntimeError(f"请求 RSS 帖子列表失败，HTTP 状态码: {r.status_code}")
 
-            feed_data = feedparser.parse(r.content)
-            if feed_data.bozo and not feed_data.entries:
-                raise ValueError(f"XML 格式解析错误: {feed_data.bozo_exception}")
+            feed_data = _parse_feed(r.content)
 
             items = []
             
@@ -133,23 +140,16 @@ class RSSAdapter(BaseAdapter):
                     pub_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", entry.published_parsed)
                 elif "updated_parsed" in entry and entry.updated_parsed:
                     pub_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", entry.updated_parsed)
-                else:
-                    # 降级采用当前本地时间
-                    pub_time = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-
-                # 增量筛选：过滤掉在 since_time 之前的文章
-                if since_time and pub_time <= since_time:
-                    continue
+                # A feed is a snapshot. Late arrivals and edits can have old dates.
+                # The database reconciles IDs and supplies a stable first-seen date.
 
                 # 3. 提取文章内容与摘要
                 summary = entry.get("summary") or entry.get("description") or ""
                 
-                content_str = ""
-                content_list = entry.get("content")
-                if isinstance(content_list, list) and len(content_list) > 0:
-                    content_str = content_list[0].get("value", "")
-                else:
-                    content_str = entry.get("content", {}).get("value", "") or summary
+                content = entry.get("content")
+                if isinstance(content, list):
+                    content = content[0] if content else None
+                content_str = (content.get("value") if isinstance(content, dict) else None) or summary
 
                 # 4. 提取缩略图及媒体直链
                 thumbnail_url = None

@@ -6,7 +6,7 @@ from typing import List, Dict, Any, Optional
 from curl_cffi import requests
 from bs4 import BeautifulSoup
 
-from .base import BaseAdapter
+from .base import BaseAdapter, SyncPageError
 
 
 def _proxy_options(proxy_url: Optional[str]) -> dict:
@@ -194,10 +194,12 @@ class PatreonAdapter(BaseAdapter):
             try:
                 r = requests.get(current_url, headers=headers, impersonate="chrome", **_proxy_options(proxy_url))
                 if r.status_code != 200:
-                    break
+                    raise RuntimeError(f"HTTP {r.status_code}")
                 
                 res_json = r.json()
-                data = res_json.get("data", [])
+                data = res_json.get("data")
+                if res_json.get("errors") or not isinstance(data, list):
+                    raise ValueError("Patreon 响应缺少有效的帖子列表")
                 if not data:
                     current_url = None
                     break
@@ -243,13 +245,14 @@ class PatreonAdapter(BaseAdapter):
                                 ),
                             }
                 
+                page_items = []
                 should_stop = False
                 for p in data:
                     attrs = p.get("attributes", {})
                     pub_time = attrs.get("published_at")
                     
-                    # 增量检查：如果当前帖子的发布时间早于或等于 since_time，我们就停止抓取
-                    if since_time and pub_time and pub_time <= since_time:
+                    # 同一时间可能有其他新帖，数据库按帖子 ID 去重。
+                    if since_time and pub_time and pub_time < since_time:
                         should_stop = True
                         break
                         
@@ -300,15 +303,17 @@ class PatreonAdapter(BaseAdapter):
                         "is_public": 1 if attrs.get("is_public", True) else 0,
                         "media_urls": media_urls_str
                     }
-                    all_items.append(item)
+                    page_items.append(item)
                 
                 if should_stop:
+                    all_items.extend(page_items)
                     current_url = None
                     break
                 
                 # 获取下一页链接
                 links = res_json.get("links", {})
                 current_url = links.get("next")
+                all_items.extend(page_items)
                 page_index += 1
                 
                 if not current_url:
@@ -317,8 +322,9 @@ class PatreonAdapter(BaseAdapter):
                 if max_pages > 0 and page_index > max_pages:
                     break
                     
-            except Exception:
-                # 异常时中断，保留当前 cursor 状态
-                break
+            except Exception as exc:
+                raise SyncPageError(
+                    f"Patreon 第 {page_index} 页同步失败：{exc}", all_items, current_url
+                ) from exc
                 
         return all_items, current_url

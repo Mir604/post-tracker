@@ -1,8 +1,8 @@
 import os
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from adapters.base import SyncPageError
 from adapters.patreon import PatreonAdapter
 from adapters.rss import RSSAdapter
 from adapters.youtube import YouTubeAdapter
@@ -85,11 +85,7 @@ class PostTrackerController:
         return True
 
     def update_source_config(self, source_id: str, config: dict) -> bool:
-        source = self.db.get_source(source_id)
-        if not source:
-            return False
-        self.db.update_source_config(source_id, config)
-        return True
+        return self.db.update_source_config(source_id, config)
 
     # --- Platform credentials ---
     def list_platform_credentials(self) -> List[dict]:
@@ -217,18 +213,26 @@ class PostTrackerController:
                 else platform_account.get("credential_value") if platform_account else None
             )
 
+            changed_count = 0
+            has_more = bool(source.get("sync_cursor"))
             try:
                 self.db.update_source_sync_status(sid, "syncing")
-                items, next_cursor = adapter.fetch_items(
-                    source,
-                    since_time=source.get("last_sync_time"),
-                    cursor=source.get("sync_cursor"),
-                    credential=credential,
-                    sync_config=sync_config,
-                )
+                try:
+                    items, next_cursor = adapter.fetch_items(
+                        source,
+                        since_time=source.get("last_sync_time"),
+                        cursor=source.get("sync_cursor"),
+                        credential=credential,
+                        sync_config=sync_config,
+                    )
+                except SyncPageError as exc:
+                    if exc.completed_items:
+                        changed_count = self.db.save_items(exc.completed_items)
+                        self.db.update_source_cursor(sid, exc.retry_cursor)
+                        has_more = True
+                    raise
 
-                if items:
-                    self.db.save_items(items)
+                changed_count = self.db.save_items(items)
 
                 self.db.update_source_cursor(sid, next_cursor)
 
@@ -237,11 +241,7 @@ class PostTrackerController:
                     newest_items = search_result["data"]
                     if newest_items:
                         self.db.update_source_sync_time(sid, newest_items[0]["published_at"])
-                    else:
-                        current_time_str = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
-                        self.db.update_source_sync_time(sid, current_time_str)
 
-                changed_count = len(items)
                 self.db.update_source_sync_status(sid, "success", item_count=changed_count)
                 message = f"同步成功，新增/更新 {changed_count} 条"
                 if task_id:
@@ -269,6 +269,8 @@ class PostTrackerController:
                 self.db.finish_sync_history(
                     history_id,
                     "failed",
+                    changed_items_count=changed_count,
+                    has_more=has_more,
                     message="同步失败",
                     error=error,
                 )
@@ -276,6 +278,8 @@ class PostTrackerController:
                     "name": name,
                     "status": "failed",
                     "error": error,
+                    "changed_items_count": changed_count,
+                    "has_more": has_more,
                     "task_id": task_id,
                 }
 
@@ -365,71 +369,48 @@ class PostTrackerController:
             target_name=item.get("title") or item_id,
             message="下载任务已开始",
         )
-        self.db.update_task_progress(
-            task_id,
-            progress_current=0,
-            progress_total=0,
-            progress_percent=0,
-            message="下载任务已开始",
-        )
         return {"task_id": task_id, "status": "running", "message": "下载任务已开始"}
 
     def run_download_task(self, task_id: str, item_id: str):
-        item = self.db.get_item(item_id)
-        if not item:
-            self.db.update_task_status(task_id, "failed", message="下载失败", error="Item not found")
-            return
-
-        source = self.db.get_source(item["source_id"])
-        source_name = source["name"] if source else "Unknown"
-        custom_path = source.get("download_path") if source else None
-
-        from downloader import MediaDownloader
-
-        global_path = self.db.get_setting("global_download_path", DEFAULT_DOWNLOAD_ROOT) or DEFAULT_DOWNLOAD_ROOT
-        downloader = MediaDownloader(
-            base_path=global_path,
-            proxy_url=self.get_proxy_url_for_scope("download"),
-        )
-
-        def on_progress(progress: dict):
-            self.db.update_task_progress(task_id, **progress)
-
         try:
-            result = downloader.download_item_media(item, source_name, custom_path, progress_callback=on_progress)
-            downloaded = result.get("downloaded", 0)
-            failed = result.get("failed", 0)
+            from downloader import MediaDownloader
+
+            item = self.db.get_item(item_id)
+            if not item:
+                raise ValueError("Item not found")
+
+            source = self.db.get_source(item["source_id"]) or {}
+            downloader = MediaDownloader(
+                base_path=self.db.get_setting("global_download_path", DEFAULT_DOWNLOAD_ROOT),
+                proxy_url=self.get_proxy_url_for_scope("download"),
+            )
+
+            def on_progress(progress: dict):
+                self.db.update_task_progress(task_id, **progress)
+
+            result = downloader.download_item_media(
+                item, source.get("name") or "Unknown", source.get("download_path"),
+                progress_callback=on_progress,
+            )
+            downloaded = result["downloaded"]
+            failed = result["failed"]
+            total = downloaded + failed
             save_dir = result.get("save_dir")
-            failure_details = result.get("failure_details") or []
-            if save_dir:
-                self.db.update_task_progress(task_id, output_path=save_dir)
-            if result.get("status") in {"success", "partial"}:
-                message = f"下载完成，共 {downloaded} 个文件"
-                if failed:
-                    message += f"，失败 {failed} 个"
-                if save_dir:
-                    message += f"，保存到 {save_dir}"
-                final_status = "success" if result.get("status") == "success" else "partial"
-                error = "; ".join(failure_details) if failure_details else message
-                self.db.update_task_progress(
-                    task_id,
-                    progress_current=downloaded + failed,
-                    progress_total=downloaded + failed,
-                    progress_percent=100,
-                    bytes_downloaded=result.get("bytes_downloaded"),
-                    bytes_total=result.get("bytes_total"),
-                    output_path=save_dir,
-                    message=message,
-                )
-                if final_status == "success":
-                    self.db.update_task_status(task_id, "success", message=message)
-                else:
-                    self.db.update_task_status(task_id, "partial", message=message, error=error)
-            else:
-                error = result.get("msg") or "下载失败"
-                self.db.update_task_status(task_id, "failed", message="下载失败", error=error)
-        except Exception as e:
-            self.db.update_task_status(task_id, "failed", message="下载失败", error=str(e))
+            status = result["status"]
+            message = f"下载完成，共 {downloaded} 个文件" if downloaded else "没有可下载的文件"
+            if failed:
+                message = f"下载成功 {downloaded} 个文件，失败 {failed} 个"
+            if save_dir and downloaded:
+                message += f"，保存到 {save_dir}"
+            self.db.update_task_progress(
+                task_id, progress_current=total, progress_total=total, progress_percent=100,
+                bytes_downloaded=result.get("bytes_downloaded"), bytes_total=result.get("bytes_total"),
+                output_path=save_dir, message=message,
+            )
+            error = "; ".join(result.get("failure_details", [])) or None
+            self.db.update_task_status(task_id, status, message=message, error=error)
+        except Exception as exc:
+            self.db.update_task_status(task_id, "failed", message="下载失败", error=str(exc))
 
     # --- Tasks ---
     def list_tasks(self, limit: int = 50) -> List[dict]:
@@ -503,6 +484,9 @@ class PostTrackerController:
 
     def remove_item_from_folder(self, folder_id: int, item_id: str):
         self.db.remove_item_from_folder(folder_id, item_id)
+
+    def remove_item_from_all_folders(self, item_id: str) -> bool:
+        return self.db.remove_item_from_all_folders(item_id)
 
     def get_folder_items(self, folder_id: int) -> List[dict]:
         return self.db.get_folder_items(folder_id)

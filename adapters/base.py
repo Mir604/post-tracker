@@ -2,6 +2,15 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
 
+class SyncPageError(RuntimeError):
+    """A failed page, with completed pages that can be saved before retrying."""
+
+    def __init__(self, message, completed_items, retry_cursor):
+        super().__init__(message)
+        self.completed_items = completed_items
+        self.retry_cursor = retry_cursor
+
+
 class BaseAdapter(ABC):
     """
     所有平台适配器的抽象基类。

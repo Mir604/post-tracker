@@ -107,6 +107,10 @@ The default local files are:
 
 Back up local data before running migration scripts or testing major changes.
 
+When upgrading an existing database, the first launch removes posts left behind by previously deleted sources, broken folder memberships, and unused source credentials. Export a database backup from Settings before upgrading if you want to retain those records.
+
+New downloads include a short identifier in the item directory and attachment filename. Older downloads remain in their original directories. Requesting an old attachment again can download a separate copy in the new layout.
+
 ## Roadmap
 
 Potential future adapters include:

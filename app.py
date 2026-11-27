@@ -1,6 +1,7 @@
 import os
 import tempfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
@@ -59,6 +60,7 @@ class ConfigSourceRequest(BaseModel):
     custom_delay_max: float = 3.0
     custom_max_pages: int = 5
     download_path: Optional[str] = None
+    credential: Optional[str] = None
 
 
 class SettingRequest(BaseModel):
@@ -103,35 +105,28 @@ def add_source(req: AddSourceRequest):
 
 @app.put("/api/sources/{source_id}/credential")
 def update_source_credential(source_id: str, req: UpdateCredentialRequest):
-    try:
-        success = controller.update_source_credential(source_id, _credential_from(req) or "")
-        if success:
-            return {"status": "success"}
+    credential = _credential_from(req)
+    if credential is None:
+        raise HTTPException(status_code=400, detail="No credential provided")
+    if not controller.update_source_credential(source_id, credential):
         raise HTTPException(status_code=404, detail="Source not found")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success"}
 
 
 @app.put("/api/sources/{source_id}/config")
 def update_source_config(source_id: str, req: ConfigSourceRequest):
-    try:
-        success = controller.update_source_config(source_id, req.dict())
-        if success:
-            return {"status": "success"}
+    # Support both Pydantic versions allowed by requirements.txt.
+    fields = req.model_dump(exclude_unset=True) if hasattr(req, "model_dump") else req.dict(exclude_unset=True)
+    if not controller.update_source_config(source_id, fields):
         raise HTTPException(status_code=404, detail="Source not found")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success"}
 
 
 @app.delete("/api/sources/{source_id}")
 def delete_source(source_id: str):
-    try:
-        success = controller.delete_source(source_id)
-        if success:
-            return {"status": "success"}
+    if not controller.delete_source(source_id):
         raise HTTPException(status_code=404, detail="Source not found")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {"status": "success"}
 
 
 @app.get("/api/platform-credentials")
@@ -244,6 +239,13 @@ def update_item_state(item_id: str, req: ItemStateRequest):
     return result
 
 
+@app.delete("/api/items/{item_id}/favorites")
+def remove_item_from_all_folders(item_id: str):
+    if not controller.remove_item_from_all_folders(item_id):
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"status": "success"}
+
+
 @app.post("/api/items/{item_id}/download")
 def download_item(item_id: str, background_tasks: BackgroundTasks):
     try:
@@ -288,14 +290,18 @@ def update_proxy_settings(req: ProxySettingsRequest):
 def export_database():
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     filename = f"post-tracker-backup-{timestamp}.db"
-    temp_dir = tempfile.gettempdir()
-    backup_path = os.path.join(temp_dir, filename)
-    controller.export_database(backup_path)
+    with tempfile.NamedTemporaryFile(prefix="post-tracker-backup-", suffix=".db", delete=False) as temp:
+        backup_path = Path(temp.name)
+    try:
+        controller.export_database(str(backup_path))
+    except Exception:
+        backup_path.unlink(missing_ok=True)
+        raise
     return FileResponse(
         backup_path,
         media_type="application/octet-stream",
         filename=filename,
-        background=BackgroundTask(lambda: os.path.exists(backup_path) and os.remove(backup_path)),
+        background=BackgroundTask(backup_path.unlink, missing_ok=True),
     )
 
 
@@ -326,7 +332,10 @@ def get_folder_items(folder_id: int):
 
 @app.post("/api/folders/{folder_id}/items/{item_id}")
 def add_item_to_folder(folder_id: int, item_id: str):
-    controller.add_item_to_folder(folder_id, item_id)
+    try:
+        controller.add_item_to_folder(folder_id, item_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "success"}
 
 

@@ -97,6 +97,11 @@
                 <div class="results-container" id="feed-results">
                     <!-- Groups will be rendered here -->
                 </div>
+                <div id="feed-pagination" class="list-pagination hidden">
+                    <button type="button" class="btn btn-outline" data-step="-1" data-i18n="common.previousPage">Previous</button>
+                    <span class="page-range" aria-live="polite"></span>
+                    <button type="button" class="btn btn-outline" data-step="1" data-i18n="common.nextPage">Next</button>
+                </div>
             </div>
 
             <!-- OTHER PAGES (Placeholders for Task 6-11) -->
@@ -128,10 +133,15 @@
             <div id="page-readlater" class="page-view hidden">
                 <header class="template-page-header">
                     <h2 data-i18n="readLater.title">Read Later</h2>
-                    <span class="template-count" id="readlater-count">0 records</span>
+                    <span class="template-count" id="readlater-count"></span>
                 </header>
                 <div class="template-page-body" id="readlater-results">
                     <!-- Read later items will be rendered here -->
+                </div>
+                <div id="readlater-pagination" class="list-pagination hidden">
+                    <button type="button" class="btn btn-outline" data-step="-1" data-i18n="common.previousPage">Previous</button>
+                    <span class="page-range" aria-live="polite"></span>
+                    <button type="button" class="btn btn-outline" data-step="1" data-i18n="common.nextPage">Next</button>
                 </div>
             </div>
             <div id="page-folders" class="page-view hidden">
@@ -391,8 +401,9 @@
             <div class="modal-body">
                 <input type="hidden" id="input-config-cid">
                 <div class="input-group">
-                    <label data-i18n="config.authCookie">Auth Cookie (required for restricted media)</label>
-                    <input type="text" id="input-config-cookie" placeholder="session_id=...">
+                    <label for="input-config-cookie" data-i18n="config.sourceCookie">Source-specific Cookie</label>
+                    <input type="password" id="input-config-cookie" autocomplete="off" placeholder="Leave blank to keep the current credential" data-i18n-placeholder="config.keepCookie">
+                    <label class="clear-source-credential hidden"><input type="checkbox" id="clear-config-cookie"> <span data-i18n="config.clearCookie">Clear the saved source credential</span></label>
                 </div>
                 <div class="input-group">
                     <label data-i18n="config.syncMode">Sync Mode</label>

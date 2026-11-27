@@ -298,6 +298,22 @@ select:focus, input[type="date"]:focus, input[type="text"]:focus, input[type="nu
     padding: 32px 40px;
 }
 
+.list-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 8px 16px;
+    border-top: 1px solid var(--border-color);
+    color: var(--text-dim);
+    font-size: 0.875rem;
+}
+
+.input-group .clear-source-credential input {
+    width: auto;
+}
+
 .results-header {
     display: flex;
     align-items: center;

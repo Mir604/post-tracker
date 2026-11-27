@@ -13,18 +13,21 @@ let state = {
         platform: '',
         status: '',
         start_date: '',
-        end_date: '',
-        limit: 100,
-        offset: 0
+        end_date: ''
     },
     currentActionItemId: null,
     currentDetailItemId: null,
     currentDetailItem: null,
-    isLoading: false,
-    hasMore: true,
-    totalCount: 0,
     taskPollTimer: null
 };
+
+const PAGE_SIZE = 100;
+const itemPages = {
+    feed: {offset: 0, total: 0, request: 0, loaded: false, loading: false},
+    readlater: {offset: 0, total: 0, request: 0, loaded: false, loading: false}
+};
+let detailRequest = 0;
+let folderRequest = 0;
 
 const FEED_GROUP_COLLAPSE_STORAGE_KEY = 'feed-group-collapse-state';
 const t = (key, params = {}) => window.I18n ? window.I18n.t(key, params) : key;
@@ -54,6 +57,7 @@ const els = {
     modalConfig: document.getElementById('modal-config'),
     inputConfigId: document.getElementById('input-config-cid'),
     inputConfigCookie: document.getElementById('input-config-cookie'),
+    clearConfigCookie: document.getElementById('clear-config-cookie'),
     selectSyncMode: document.getElementById('select-sync-mode'),
     customSyncFields: document.getElementById('custom-sync-fields'),
     inputDelayMin: document.getElementById('input-delay-min'),
@@ -103,8 +107,12 @@ function refreshLocalizedUi() {
     renderPlatformCredentials();
     refreshOpenDatePicker();
     renderFeedGroups();
+    updatePagination('feed');
     if (state.currentPage === 'sources') renderSourcesTable();
-    if (state.currentPage === 'readlater') renderReadLater();
+    if (state.currentPage === 'readlater') {
+        renderReadLaterRows();
+        updatePagination('readlater');
+    }
     if (state.currentPage === 'folders') renderFlatItems(state.folderItems, els.folderResults, true);
     if (state.currentPage === 'tasks') renderTaskCenter();
     if (state.currentDetailItem && !els.modalItemDetails.classList.contains('hidden')) {
@@ -126,7 +134,7 @@ function setupNavigation() {
             if (targetPage) targetPage.classList.remove('hidden');
 
             if (page === 'readlater') renderReadLater();
-            if (page === 'feed') renderFeedGroups();
+            if (page === 'feed') loadItemPage('feed');
             if (page === 'sources') renderSourcesTable();
             if (page === 'tasks') loadTasks();
             if (page !== 'tasks') stopTaskPolling();
@@ -148,6 +156,18 @@ function setupNavigation() {
 }
 
 function setupEventListeners() {
+    for (const view of Object.keys(itemPages)) {
+        const pager = document.getElementById(`${view}-pagination`);
+        pager.addEventListener('click', event => {
+            const button = event.target.closest('button[data-step]');
+            if (!button || button.disabled) return;
+            const offset = itemPages[view].offset + Number(button.dataset.step) * PAGE_SIZE;
+            loadItemPage(view, offset);
+        });
+    }
+    els.clearConfigCookie.addEventListener('change', () => {
+        els.inputConfigCookie.disabled = els.clearConfigCookie.checked;
+    });
     if (els.btnSearch) els.btnSearch.addEventListener('click', performSearch);
     if (els.searchInput) els.searchInput.addEventListener('keypress', event => {
         if (event.key === 'Enter') performSearch();
@@ -599,30 +619,61 @@ async function loadSources() {
     }
 }
 
-async function fetchItems(reset = false) {
-    state.isLoading = true;
+function updatePagination(view) {
+    const pager = document.getElementById(`${view}-pagination`);
+    const page = itemPages[view];
+    pager.classList.toggle('hidden', !page.loaded || page.total <= PAGE_SIZE);
+    pager.querySelector('[data-step="-1"]').disabled = page.loading || page.offset === 0;
+    pager.querySelector('[data-step="1"]').disabled = page.loading || page.offset + PAGE_SIZE >= page.total;
+    pager.querySelector('.page-range').textContent = t('common.pageRange', {
+        first: page.total ? page.offset + 1 : 0,
+        last: Math.min(page.offset + PAGE_SIZE, page.total),
+        total: page.total
+    });
+}
+
+async function loadItemPage(view, offset = itemPages[view].offset) {
+    const page = itemPages[view];
+    const request = ++page.request;
+    const isFeed = view === 'feed';
+    const container = isFeed ? els.resultsContainer : els.readlaterContainer;
+    const filter = isFeed ? state.currentFilter : {status: 'later'};
+    page.loading = true;
+    updatePagination(view);
     try {
         const response = await fetch('/api/items/search', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(state.currentFilter)
+            body: JSON.stringify({...filter, limit: PAGE_SIZE, offset})
         });
         const json = await response.json();
-        if (json.status === 'success') {
-            if (reset) state.items = json.data;
-            else state.items = state.items.concat(json.data);
-            state.totalCount = json.total;
-            state.hasMore = json.data.length >= state.currentFilter.limit;
+        if (request !== page.request) return;
+        if (!response.ok || json.status !== 'success') throw new Error(json.detail || t('toast.itemsLoadFailed'));
+        if (offset > 0 && offset >= json.total) {
+            const lastPage = Math.max(0, Math.ceil(json.total / PAGE_SIZE) - 1);
+            return loadItemPage(view, lastPage * PAGE_SIZE);
+        }
+        const pageChanged = !page.loaded || page.offset !== offset;
+        Object.assign(page, {offset, total: json.total, loaded: true});
+        if (isFeed) {
+            state.items = json.data;
             renderFeedGroups();
         } else {
-            showToast(t('toast.itemsLoadFailed'), 'error');
-            els.resultsContainer.innerHTML = getEmptyStateHtml(t('toast.retry'));
+            state.readLaterItems = json.data;
+            renderReadLaterRows();
         }
+        if (pageChanged) container.scrollTop = 0;
     } catch (error) {
-        showToast(t('toast.searchFailed'), 'error');
-        els.resultsContainer.innerHTML = getEmptyStateHtml(t('toast.networkError'));
+        if (request !== page.request) return;
+        showToast(error.message || t('toast.searchFailed'), 'error');
+        if (!page.loaded) {
+            container.innerHTML = getEmptyStateHtml(t('toast.retry'));
+        }
     } finally {
-        state.isLoading = false;
+        if (request === page.request) {
+            page.loading = false;
+            updatePagination(view);
+        }
     }
 }
 
@@ -721,14 +772,6 @@ async function submitConfig() {
     const sourceId = els.inputConfigId.value;
     const credential = els.inputConfigCookie.value.trim();
 
-    try {
-        await fetch(`/api/sources/${encodeURIComponent(sourceId)}/credential`, {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({credential})
-        });
-    } catch (error) {}
-
     const configData = {
         sync_mode: els.selectSyncMode.value,
         custom_delay_min: parseFloat(els.inputDelayMin.value) || 1.0,
@@ -736,6 +779,8 @@ async function submitConfig() {
         custom_max_pages: parseInt(els.inputMaxPages.value) || 5,
         download_path: els.inputDownloadPath.value.trim() || null
     };
+    if (els.clearConfigCookie.checked) configData.credential = '';
+    else if (credential) configData.credential = credential;
 
     els.btnSubmitConfig.disabled = true;
     els.btnSubmitConfig.innerHTML = `<span class="spin">🔄</span> ${escapeHtml(t('toast.saving'))}`;
@@ -746,15 +791,13 @@ async function submitConfig() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(configData)
         });
-        if (response.ok) {
-            showToast(t('toast.configSaved'), 'success');
-            closeModal('modal-config');
-            await loadSources();
-        } else {
-            showToast(t('toast.saveFailed'), 'error');
-        }
+        const json = await response.json();
+        if (!response.ok || json.status !== 'success') throw new Error(json.detail || t('toast.saveFailed'));
+        closeModal('modal-config');
+        showToast(t('toast.configSaved'), 'success');
+        await loadSources();
     } catch (error) {
-        showToast(t('toast.requestFailed'), 'error');
+        showToast(error.message || t('toast.requestFailed'), 'error');
     } finally {
         els.btnSubmitConfig.disabled = false;
         els.btnSubmitConfig.textContent = t('config.save');
@@ -769,15 +812,12 @@ function performSearch() {
         platform: els.filterPlatform.value === 'all' ? '' : els.filterPlatform.value,
         status: els.filterStatus.value === 'all' ? '' : els.filterStatus.value,
         start_date: els.filterStart.value,
-        end_date: els.filterEnd.value,
-        limit: 100,
-        offset: 0
+        end_date: els.filterEnd.value
     };
     state.items = [];
-    state.hasMore = true;
-    state.totalCount = 0;
+    Object.assign(itemPages.feed, {offset: 0, total: 0, loaded: false});
     if (els.resultsContainer) els.resultsContainer.innerHTML = '<div class="skeleton-text" style="width: 100%; height: 280px;"></div>';
-    fetchItems(true);
+    return loadItemPage('feed', 0);
 }
 
 function updateSourceFilter() {
@@ -1056,26 +1096,20 @@ function renderFoldersSidebar() {
         return;
     }
     els.folderListContainer.innerHTML = state.folders.map(folder => `
-        <li class="folder-item" data-id="${folder.id}" onclick="viewFolder(${folder.id}, '${escapeHtml(folder.name)}')">
+        <li class="folder-item" data-id="${folder.id}" onclick="viewFolder(${folder.id})">
             <span><span class="folder-tree-icon">□</span>${escapeHtml(folder.name)}</span>
             <button class="icon-btn" onclick="event.stopPropagation(); deleteFolder(${folder.id})" title="${escapeHtml(t('folders.delete'))}">×</button>
         </li>
     `).join('');
 }
 
-async function renderReadLater() {
-    try {
-        const response = await fetch('/api/items/search', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({status: 'later', limit: 100, offset: 0})
-        });
-        const json = await response.json();
-        state.readLaterItems = json.status === 'success' ? json.data : [];
-    } catch (error) {
-        state.readLaterItems = [];
-    }
-    if (els.readlaterCount) els.readlaterCount.textContent = t('common.records', {count: state.readLaterItems.length});
+function renderReadLater() {
+    return loadItemPage('readlater');
+}
+
+function renderReadLaterRows() {
+    if (!itemPages.readlater.loaded) return;
+    els.readlaterCount.textContent = t('common.records', {count: itemPages.readlater.total});
     if (state.readLaterItems.length === 0) {
         els.readlaterContainer.innerHTML = getEmptyStateHtml(t('readLater.empty'), '🔖');
         return;
@@ -1108,7 +1142,6 @@ function generateReadLaterRowHtml(item) {
             <div class="template-actions">
                 <button class="btn btn-outline template-mini-btn" onclick="showDetails('${escapeHtml(item.id)}')">${escapeHtml(t('common.details'))}</button>
                 <button class="btn btn-outline template-mini-btn" onclick="setItemLater('${escapeHtml(item.id)}', false)">${escapeHtml(t('common.remove'))}</button>
-                <button class="btn btn-outline template-mini-btn" onclick="setItemLater('${escapeHtml(item.id)}', false)">${escapeHtml(t('common.cancel'))}</button>
             </div>
         </div>
     `;
@@ -1457,7 +1490,10 @@ window.openConfigModal = (sourceId) => {
     const source = state.sources.find(item => item.id === sourceId);
     if (!source) return;
     els.inputConfigId.value = sourceId;
-    els.inputConfigCookie.value = source.auth_cookie || '';
+    els.inputConfigCookie.value = '';
+    els.inputConfigCookie.disabled = false;
+    els.clearConfigCookie.checked = false;
+    els.clearConfigCookie.parentElement.classList.toggle('hidden', source.credential_status !== 'configured');
     els.selectSyncMode.value = source.sync_mode || 'fast';
     els.inputDelayMin.value = source.custom_delay_min || 1.0;
     els.inputDelayMax.value = source.custom_delay_max || 3.0;
@@ -1494,27 +1530,40 @@ window.submitCreateFolder = async () => {
 
 window.deleteFolder = async (id) => {
     if (!confirm(t('toast.folderDeleteConfirm'))) return;
-    await fetch(`/api/folders/${id}`, {method: 'DELETE'});
-    loadFolders();
-    els.folderResults.innerHTML = getEmptyStateHtml(t('folders.selectHint'), '✨');
-    els.folderItemsTitle.textContent = `📁 ${t('folders.select')}`;
+    try {
+        const response = await fetch(`/api/folders/${id}`, {method: 'DELETE'});
+        if (!response.ok) throw new Error(t('toast.removeFailed'));
+        ++folderRequest;
+        state.folderItems = [];
+        await loadFolders();
+        els.folderResults.innerHTML = getEmptyStateHtml(t('folders.selectHint'), '✨');
+        els.folderItemsTitle.textContent = `📁 ${t('folders.select')}`;
+    } catch (error) {
+        showToast(error.message || t('toast.removeFailed'), 'error');
+    }
 };
 
-window.viewFolder = async (id, name) => {
+window.viewFolder = async (id) => {
+    const folder = state.folders.find(entry => String(entry.id) === String(id));
+    if (!folder) return;
+    const request = ++folderRequest;
     document.querySelectorAll('.folder-item').forEach(element => element.classList.remove('active'));
     const activeElement = document.querySelector(`.folder-item[data-id="${id}"]`);
     if (activeElement) activeElement.classList.add('active');
 
-    els.folderItemsTitle.textContent = `📁 ${name}`;
+    els.folderItemsTitle.textContent = `📁 ${folder.name}`;
     els.folderResults.innerHTML = '<div class="skeleton-text" style="width: 100%; height: 280px;"></div>';
     try {
         const response = await fetch(`/api/folders/${id}/items`);
         const json = await response.json();
-        if (json.status === 'success') {
-            state.folderItems = json.data;
-            renderFlatItems(state.folderItems, els.folderResults, true);
-        }
+        if (request !== folderRequest) return;
+        if (!response.ok || json.status !== 'success') throw new Error(t('toast.folderLoadFailed'));
+        state.folderItems = json.data;
+        renderFlatItems(state.folderItems, els.folderResults, true);
     } catch (error) {
+        if (request !== folderRequest) return;
+        state.folderItems = [];
+        els.folderResults.innerHTML = getEmptyStateHtml(t('toast.folderLoadFailed'));
         showToast(t('toast.folderLoadFailed'), 'error');
     }
 };
@@ -1546,9 +1595,9 @@ window.submitAddToFolder = async (folderId) => {
             if (state.currentDetailItemId === state.currentActionItemId) await refreshItemDetail(false);
             const activeFolder = document.querySelector('.folder-item.active');
             if (activeFolder && parseInt(activeFolder.getAttribute('data-id')) === folderId) {
-                viewFolder(folderId, activeFolder.querySelector('span').textContent.replace('📁 ', ''));
+                viewFolder(folderId);
             } else if (state.currentFilter.status === 'favorited') {
-                performSearch();
+                loadItemPage('feed');
             } else {
                 renderCurrentViews();
             }
@@ -1579,7 +1628,7 @@ window.submitQuickCreateAndAdd = async () => {
                 closeModal('modal-add-to-folder');
                 updateLocalItemState(state.currentActionItemId, {is_favorited: true});
                 if (state.currentDetailItemId === state.currentActionItemId) await refreshItemDetail(false);
-                if (state.currentFilter.status === 'favorited') performSearch();
+                if (state.currentFilter.status === 'favorited') loadItemPage('feed');
                 else renderCurrentViews();
             } else {
                 showToast(t('toast.createdButAddFailed'), 'error');
@@ -1596,16 +1645,12 @@ window.removeItemFromFolder = async (itemId) => {
     const activeElement = document.querySelector('.folder-item.active');
     if (!activeElement) return;
     const folderId = activeElement.getAttribute('data-id');
-    const folderName = activeElement.querySelector('span').textContent.replace('📁 ', '');
     try {
         const response = await fetch(`/api/folders/${folderId}/items/${encodeURIComponent(itemId)}`, {method: 'DELETE'});
-        if (response.ok) {
-            showToast(t('toast.removedFromFolder'), 'success');
-            updateLocalItemState(itemId, {is_favorited: false});
-            if (state.currentDetailItemId === itemId) await refreshItemDetail(false);
-            viewFolder(folderId, folderName);
-            if (state.currentFilter.status === 'favorited') performSearch();
-        }
+        if (!response.ok) throw new Error(t('toast.removeFailed'));
+        showToast(t('toast.removedFromFolder'), 'success');
+        if (state.currentDetailItemId === itemId) await refreshItemDetail(false);
+        if (activeElement.classList.contains('active')) viewFolder(folderId);
     } catch (error) {
         showToast(t('toast.removeFailed'), 'error');
     }
@@ -1646,9 +1691,11 @@ function showDetailLoading(itemId) {
 
 async function refreshItemDetail(showErrors = false) {
     if (!state.currentDetailItemId) return null;
+    const request = ++detailRequest;
     try {
         const response = await fetch(`/api/items/${encodeURIComponent(state.currentDetailItemId)}`);
         const item = await response.json();
+        if (request !== detailRequest) return null;
         if (!response.ok) {
             throw new Error(item.detail || t('detail.loadFailed'));
         }
@@ -1663,6 +1710,7 @@ async function refreshItemDetail(showErrors = false) {
         renderItemDetails(item);
         return item;
     } catch (error) {
+        if (request !== detailRequest) return null;
         document.getElementById('detail-title').textContent = t('detail.loadFailed');
         document.getElementById('detail-content').textContent = error.message || t('detail.unableToLoad');
         document.getElementById('detail-attachments').innerHTML = `<p class="text-dim">${escapeHtml(t('detail.attachmentsLoadFailed'))}</p>`;
@@ -1973,7 +2021,7 @@ async function patchItemState(itemId, patch, successMessage) {
         showToast(successMessage, 'success');
 
         if (shouldRefreshForCurrentStatus(patch)) {
-            performSearch();
+            loadItemPage('feed');
             if (state.currentPage === 'readlater') renderReadLater();
             if (state.currentDetailItemId === itemId && !els.modalItemDetails.classList.contains('hidden')) {
                 await refreshItemDetail(false);
@@ -2018,7 +2066,7 @@ function renderCurrentViews() {
     if (state.currentPage === 'folders') {
         const activeElement = document.querySelector('.folder-item.active');
         if (activeElement) {
-            viewFolder(activeElement.getAttribute('data-id'), activeElement.querySelector('span').textContent.replace('📁 ', ''));
+            viewFolder(activeElement.getAttribute('data-id'));
         }
     }
     if (state.currentDetailItemId) {
@@ -2052,21 +2100,13 @@ function updateDetailStateButtons(item) {
 }
 
 window.removeItemFromAllFolders = async (itemId) => {
-    const item = state.currentDetailItem && String(state.currentDetailItem.id) === String(itemId)
-        ? state.currentDetailItem
-        : getItemById(itemId);
-    const folders = item && Array.isArray(item.folders) ? item.folders : [];
-    if (!folders.length) return;
-
     try {
-        for (const folder of folders) {
-            await fetch(`/api/folders/${folder.id}/items/${encodeURIComponent(itemId)}`, {method: 'DELETE'});
-        }
+        const response = await fetch(`/api/items/${encodeURIComponent(itemId)}/favorites`, {method: 'DELETE'});
+        if (!response.ok) throw new Error(t('toast.unfavoriteFailed'));
         showToast(t('toast.unfavorited'), 'success');
         updateLocalItemState(itemId, {is_favorited: false, folders: []});
-        await refreshItemDetail(false);
-        if (state.currentFilter.status === 'favorited') performSearch();
-        else renderCurrentViews();
+        if (state.currentFilter.status === 'favorited') await loadItemPage('feed');
+        renderCurrentViews();
     } catch (error) {
         showToast(t('toast.unfavoriteFailed'), 'error');
     }
@@ -2095,7 +2135,15 @@ function updateThemePageButton() {
     button.title = t(document.body.classList.contains('light-theme') ? 'settings.toggleThemeLight' : 'settings.toggleThemeDark');
 }
 
-window.closeModal = (id) => document.getElementById(id).classList.add('hidden');
+window.closeModal = (id) => {
+    document.getElementById(id).classList.add('hidden');
+    if (id === 'modal-item-details') {
+        ++detailRequest;
+        state.currentDetailItemId = null;
+        state.currentDetailItem = null;
+    }
+    if (id === 'modal-config') els.inputConfigCookie.value = '';
+};
 
 function getEmptyStateHtml(text, icon = '✨') {
     return `

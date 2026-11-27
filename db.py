@@ -1,5 +1,7 @@
 import json
+import re
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime
 from hashlib import md5
 from typing import Optional
@@ -18,12 +20,17 @@ class Database:
     def get_connection(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
+    @contextmanager
+    def _connection(self):
+        with closing(self.get_connection()) as conn, conn:
+            yield conn
+
     def init_db(self):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("PRAGMA foreign_keys = ON;")
 
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS sources (
@@ -209,7 +216,42 @@ class Database:
             END;
             """)
 
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_items_source_id ON items(source_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_items_published_at_id ON items(published_at DESC, id ASC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_folder_items_item_id ON folder_items(item_id)")
+            if cursor.execute("PRAGMA user_version").fetchone()[0] < 1:
+                self._repair_orphaned_rows(cursor)
+                cursor.execute("PRAGMA user_version = 1")
             conn.commit()
+
+    @staticmethod
+    def _remove_unused_source_accounts(cursor):
+        # Platform defaults are independent of any subscription.
+        cursor.execute("""
+            DELETE FROM accounts
+            WHERE id GLOB 'account:*'
+              AND NOT EXISTS (SELECT 1 FROM source_accounts WHERE account_id = accounts.id)
+        """)
+
+    def _repair_orphaned_rows(self, cursor):
+        # Older builds only enabled foreign keys on the initialization connection.
+        cursor.execute("""
+            DELETE FROM items WHERE NOT EXISTS (SELECT 1 FROM sources WHERE id = items.source_id)
+        """)
+        cursor.execute("""
+            DELETE FROM folder_items
+            WHERE NOT EXISTS (SELECT 1 FROM folders WHERE id = folder_items.folder_id)
+               OR NOT EXISTS (SELECT 1 FROM items WHERE id = folder_items.item_id)
+        """)
+        cursor.execute("""
+            DELETE FROM item_states WHERE NOT EXISTS (SELECT 1 FROM items WHERE id = item_states.item_id)
+        """)
+        cursor.execute("""
+            DELETE FROM source_accounts
+            WHERE NOT EXISTS (SELECT 1 FROM sources WHERE id = source_accounts.source_id)
+               OR NOT EXISTS (SELECT 1 FROM accounts WHERE id = source_accounts.account_id)
+        """)
+        self._remove_unused_source_accounts(cursor)
 
     def _ensure_source_sync_columns(self, cursor):
         cursor.execute("PRAGMA table_info(sources);")
@@ -282,7 +324,7 @@ class Database:
         now = utc_now_iso()
         adapter_key = adapter_key or platform
         sync_config_str = json.dumps(sync_config or {"sync_mode": "fast"}, ensure_ascii=False)
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO sources (
@@ -307,26 +349,27 @@ class Database:
             conn.commit()
 
     def get_sources(self):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM sources ORDER BY name ASC;")
             return [self._hydrate_source(dict(row)) for row in cursor.fetchall()]
 
     def get_source(self, source_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM sources WHERE id = ?;", (source_id,))
             row = cursor.fetchone()
             return self._hydrate_source(dict(row)) if row else None
 
     def delete_source(self, source_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM sources WHERE id = ?;", (source_id,))
+            self._remove_unused_source_accounts(cursor)
             conn.commit()
 
     def update_source_sync_time(self, source_id: str, sync_time: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE sources SET last_sync_time = ?, updated_at = ? WHERE id = ?;",
@@ -335,7 +378,7 @@ class Database:
             conn.commit()
 
     def update_source_cursor(self, source_id: str, sync_cursor: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE sources SET sync_cursor = ?, updated_at = ? WHERE id = ?;",
@@ -354,7 +397,7 @@ class Database:
             raise ValueError(f"Invalid source sync status: {status}")
 
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             if status == "syncing":
                 cursor.execute("""
@@ -405,30 +448,27 @@ class Database:
                 raise ValueError(f"Source not found: {source_id}")
             conn.commit()
 
-    def update_source_config(self, source_id: str, config: dict):
-        source = self.get_source(source_id)
-        current = source.get("sync_config") if source else {}
-        if not isinstance(current, dict):
-            current = {}
-        current.update({
-            "sync_mode": config.get("sync_mode", current.get("sync_mode", "fast")),
-            "custom_delay_min": config.get("custom_delay_min", current.get("custom_delay_min", 1.0)),
-            "custom_delay_max": config.get("custom_delay_max", current.get("custom_delay_max", 3.0)),
-            "custom_max_pages": config.get("custom_max_pages", current.get("custom_max_pages", 5)),
-        })
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-            UPDATE sources
-            SET sync_config = ?, download_path = ?, updated_at = ?
-            WHERE id = ?;
-            """, (
-                json.dumps(current, ensure_ascii=False),
-                config.get("download_path"),
-                utc_now_iso(),
-                source_id,
-            ))
-            conn.commit()
+    def update_source_config(self, source_id: str, config: dict) -> bool:
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            source = conn.execute(
+                "SELECT platform, sync_config, download_path FROM sources WHERE id = ?", (source_id,)
+            ).fetchone()
+            if source is None:
+                return False
+            current = self._loads_json(source["sync_config"], {})
+            if not isinstance(current, dict):
+                current = {}
+            for key in ("sync_mode", "custom_delay_min", "custom_delay_max", "custom_max_pages"):
+                if key in config:
+                    current[key] = config[key]
+            conn.execute("""
+                UPDATE sources SET sync_config = ?, download_path = ?, updated_at = ? WHERE id = ?
+            """, (json.dumps(current, ensure_ascii=False),
+                  config.get("download_path", source["download_path"]), utc_now_iso(), source_id))
+            if config.get("credential") is not None:
+                self._write_source_cookie(conn, source_id, source["platform"], config["credential"])
+            return True
 
     def _hydrate_source(self, source: dict) -> dict:
         config = self._loads_json(source.get("sync_config"), {})
@@ -448,16 +488,17 @@ class Database:
 
     # --- Accounts ---
     def upsert_source_cookie_account(self, source_id: str, platform: str, credential_value: str):
-        if credential_value is None:
-            credential_value = ""
+        with self._connection() as conn:
+            return self._write_source_cookie(conn, source_id, platform, credential_value)
+
+    @staticmethod
+    def _write_source_cookie(conn, source_id: str, platform: str, credential_value: str):
         account_id = "account:{}:{}".format(
             platform,
             md5(f"{source_id}:{platform}:cookie".encode("utf-8")).hexdigest(),
         )
         now = utc_now_iso()
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
+        conn.execute("""
             INSERT INTO accounts (
                 id, platform, display_name, auth_type, credential_value,
                 status, created_at, updated_at
@@ -466,16 +507,15 @@ class Database:
             ON CONFLICT(id) DO UPDATE SET
                 credential_value=excluded.credential_value,
                 updated_at=excluded.updated_at;
-            """, (account_id, platform, f"{platform} cookie", credential_value, now, now))
-            cursor.execute("""
+            """, (account_id, platform, f"{platform} cookie", credential_value or "", now, now))
+        conn.execute("""
             INSERT OR IGNORE INTO source_accounts (source_id, account_id)
             VALUES (?, ?);
             """, (source_id, account_id))
-            conn.commit()
         return account_id
 
     def get_source_account(self, source_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT a.*
@@ -494,7 +534,7 @@ class Database:
             credential_value = ""
         account_id = f"platform:{platform}:default"
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO accounts (
@@ -512,26 +552,26 @@ class Database:
         return account_id
 
     def get_platform_credential(self, platform: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM accounts WHERE id = ?;", (f"platform:{platform.lower()}:default",))
             row = cursor.fetchone()
             return dict(row) if row else None
 
     def delete_platform_credential(self, platform: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM accounts WHERE id = ?;", (f"platform:{platform.lower()}:default",))
             conn.commit()
 
     def backup_to(self, backup_path: str):
-        with sqlite3.connect(self.db_path) as source:
-            with sqlite3.connect(backup_path) as backup:
+        with self._connection() as source:
+            with closing(sqlite3.connect(backup_path)) as backup:
                 source.backup(backup)
 
     # --- Items ---
     def get_item(self, item_id: str) -> Optional[dict]:
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT i.*, s.name as source_name, s.platform as source_platform,
@@ -556,7 +596,7 @@ class Database:
         if not item:
             return None
 
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT f.id, f.name
@@ -571,30 +611,33 @@ class Database:
         item["is_favorited"] = bool(folders)
         return item
 
-    def save_items(self, items: list[dict]):
+    def save_items(self, items: list[dict]) -> int:
         if not items:
-            return
+            return 0
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        changed = 0
+        with self._connection() as conn:
             cursor = conn.cursor()
             for item in items:
                 source_id = item.get("source_id")
                 if not source_id:
                     raise ValueError(f"Item {item.get('id')} missing source_id")
-                source = self.get_source(source_id)
-                platform = item.get("platform") or (source["platform"] if source else "unknown")
+                platform = item.get("platform")
+                if not platform:
+                    source = cursor.execute("SELECT platform FROM sources WHERE id = ?", (source_id,)).fetchone()
+                    platform = source["platform"] if source else "unknown"
                 cursor.execute("""
                 INSERT INTO items (
                     id, source_id, platform, title, published_at, url, tags,
                     thumbnail_url, is_public, media_urls, summary, content,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, COALESCE(?, ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     source_id=excluded.source_id,
                     platform=excluded.platform,
                     title=excluded.title,
-                    published_at=excluded.published_at,
+                    published_at=COALESCE(?, items.published_at),
                     url=excluded.url,
                     tags=excluded.tags,
                     thumbnail_url=excluded.thumbnail_url,
@@ -602,13 +645,20 @@ class Database:
                     media_urls=excluded.media_urls,
                     summary=excluded.summary,
                     content=excluded.content,
-                    updated_at=excluded.updated_at;
+                    updated_at=excluded.updated_at
+                WHERE (items.source_id, items.platform, items.title, items.url, items.tags,
+                       items.thumbnail_url, items.is_public, items.media_urls, items.summary, items.content)
+                   IS NOT
+                      (excluded.source_id, excluded.platform, excluded.title, excluded.url, excluded.tags,
+                       excluded.thumbnail_url, excluded.is_public, excluded.media_urls, excluded.summary, excluded.content)
+                   OR (? IS NOT NULL AND items.published_at IS NOT excluded.published_at);
                 """, (
                     item["id"],
                     source_id,
                     platform,
                     item["title"],
                     item["published_at"],
+                    now,
                     item["url"],
                     item.get("tags"),
                     item.get("thumbnail_url"),
@@ -618,8 +668,12 @@ class Database:
                     item.get("content"),
                     item.get("created_at") or now,
                     now,
+                    item["published_at"],
+                    item["published_at"],
                 ))
+                changed += cursor.rowcount
             conn.commit()
+        return changed
 
     def search_items(
         self,
@@ -649,24 +703,24 @@ class Database:
         params = []
         where_clauses = []
 
-        if query_str:
-            sql = """
-            SELECT i.*, s.name as source_name, s.platform as source_platform,
-                   COALESCE(st.is_read, 0) as is_read,
-                   st.read_at as read_at,
-                   COALESCE(st.is_later, 0) as is_later,
-                   st.later_at as later_at,
-                   st.updated_at as state_updated_at,
-                   CASE WHEN EXISTS (
-                       SELECT 1 FROM folder_items fi WHERE fi.item_id = i.id
-                   ) THEN 1 ELSE 0 END as is_favorited
-            FROM items i
-            JOIN sources s ON i.source_id = s.id
-            LEFT JOIN item_states st ON st.item_id = i.id
-            JOIN items_fts f ON i.rowid = f.rowid
-            """
-            where_clauses.append("items_fts MATCH ?")
-            params.append(query_str)
+        indexed_terms = []
+        for term in (query_str or "").split():
+            if term.isascii() and term.isalnum():
+                indexed_terms.append(f'"{term}"')
+            else:
+                # FTS drops punctuation and indexes unsegmented Chinese text as
+                # one token. Match these keywords literally in each indexed field.
+                fields = ("title", "tags", "summary", "content")
+                matches = [f"instr(lower(i.{field}), lower(?)) > 0" for field in fields]
+                params.extend([term] * len(fields))
+                if term.isalnum():
+                    # Keep FTS case and accent folding for other Unicode words.
+                    matches.append("i.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
+                    params.append(f'"{term}"')
+                where_clauses.append("(" + " OR ".join(matches) + ")")
+        if indexed_terms:
+            where_clauses.append("i.rowid IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
+            params.append(" AND ".join(indexed_terms))
 
         if source_id:
             where_clauses.append("i.source_id = ?")
@@ -691,7 +745,10 @@ class Database:
             params.append(start_date)
 
         if end_date:
-            where_clauses.append("datetime(i.published_at) <= datetime(?)")
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date):
+                where_clauses.append("date(i.published_at) <= date(?)")
+            else:
+                where_clauses.append("datetime(i.published_at) <= datetime(?)")
             params.append(end_date)
 
         count_sql = """
@@ -700,18 +757,15 @@ class Database:
         JOIN sources s ON i.source_id = s.id
         LEFT JOIN item_states st ON st.item_id = i.id
         """
-        if query_str:
-            count_sql += " JOIN items_fts f ON i.rowid = f.rowid"
-
         if where_clauses:
             where_sql = " WHERE " + " AND ".join(where_clauses)
             sql += where_sql
             count_sql += where_sql
 
-        sql += " ORDER BY i.published_at DESC LIMIT ? OFFSET ?"
+        sql += " ORDER BY i.published_at DESC, i.id ASC LIMIT ? OFFSET ?"
         data_params = params + [limit, offset]
 
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(count_sql, params)
             total_count = cursor.fetchone()[0]
@@ -722,7 +776,7 @@ class Database:
     def get_item_state(self, item_id: str) -> Optional[dict]:
         if not self.get_item(item_id):
             return None
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM item_states WHERE item_id = ?;", (item_id,))
             row = cursor.fetchone()
@@ -756,7 +810,7 @@ class Database:
         if is_later is not None:
             later_at = now if is_later else None
 
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO item_states (item_id, is_read, read_at, is_later, later_at, updated_at)
@@ -791,7 +845,7 @@ class Database:
 
         task_id = f"task:{uuid4().hex}"
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO tasks (
@@ -810,7 +864,7 @@ class Database:
             raise ValueError(f"Invalid task status: {status}")
 
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             if status == "running":
                 cursor.execute("""
@@ -894,7 +948,7 @@ class Database:
             return
 
         params.append(task_id)
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(f"""
             UPDATE tasks
@@ -907,7 +961,7 @@ class Database:
 
     def list_tasks(self, limit: int = 50):
         safe_limit = max(1, min(int(limit or 50), 200))
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT *
@@ -918,7 +972,7 @@ class Database:
             return [dict(row) for row in cursor.fetchall()]
 
     def get_task(self, task_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,))
             row = cursor.fetchone()
@@ -939,7 +993,7 @@ class Database:
 
         history_id = f"sync_history:{uuid4().hex}"
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO sync_history (
@@ -965,7 +1019,7 @@ class Database:
             raise ValueError(f"Invalid sync history status: {status}")
 
         now = utc_now_iso()
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             UPDATE sync_history
@@ -991,7 +1045,7 @@ class Database:
 
     def list_sync_history(self, source_id: str, limit: int = 50):
         safe_limit = max(1, min(int(limit or 50), 200))
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT *
@@ -1010,14 +1064,14 @@ class Database:
 
     # --- Settings ---
     def get_setting(self, key: str, default: str = None) -> str:
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT value FROM settings WHERE key = ?;", (key,))
             row = cursor.fetchone()
             return row["value"] if row else default
 
     def set_setting(self, key: str, value: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT INTO settings (key, value)
@@ -1028,13 +1082,13 @@ class Database:
 
     # --- Folders ---
     def get_folders(self):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT id, name, created_at FROM folders ORDER BY created_at DESC;")
             return [dict(row) for row in cursor.fetchall()]
 
     def create_folder(self, name: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT INTO folders (name, created_at) VALUES (?, ?);",
@@ -1044,28 +1098,40 @@ class Database:
             return cursor.lastrowid
 
     def delete_folder(self, folder_id: int):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM folders WHERE id = ?;", (folder_id,))
             conn.commit()
 
     def add_item_to_folder(self, folder_id: int, item_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                "INSERT OR IGNORE INTO folder_items (folder_id, item_id) VALUES (?, ?);",
-                (folder_id, item_id),
-            )
+            try:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO folder_items (folder_id, item_id) VALUES (?, ?);",
+                    (folder_id, item_id),
+                )
+            except sqlite3.IntegrityError:
+                if not cursor.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone():
+                    raise LookupError("Folder not found")
+                if not cursor.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
+                    raise LookupError("Item not found")
+                raise
             conn.commit()
 
     def remove_item_from_folder(self, folder_id: int, item_id: str):
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "DELETE FROM folder_items WHERE folder_id = ? AND item_id = ?;",
                 (folder_id, item_id),
             )
             conn.commit()
+
+    def remove_item_from_all_folders(self, item_id: str) -> bool:
+        with self._connection() as conn:
+            conn.execute("DELETE FROM folder_items WHERE item_id = ?", (item_id,))
+            return conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is not None
 
     def get_folder_items(self, folder_id: int):
         sql = """
@@ -1083,7 +1149,7 @@ class Database:
         WHERE fi.folder_id = ?
         ORDER BY i.published_at DESC
         """
-        with self.get_connection() as conn:
+        with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(sql, (folder_id,))
             return [self._hydrate_item(dict(row)) for row in cursor.fetchall()]
