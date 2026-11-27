@@ -75,8 +75,9 @@ class DownloadTests(unittest.TestCase):
         self.item.update(title="..", media_urls=json.dumps([{"url": self.first, "name": "../CON.jpg"}]))
         result = self.downloader.download_item_media(self.item, "..")
         folder = Path(result["save_dir"])
-        self.assertTrue(folder.is_relative_to(self.root))
-        self.assertNotEqual(folder, self.root)
+        # Windows can return a short-name alias for the temporary directory.
+        self.assertTrue(folder.parent.parent.samefile(self.root))
+        self.assertFalse(folder.samefile(self.root))
         self.assertEqual(len(list(folder.glob("*.jpg"))), 1)
 
     def test_task_records_all_failures_and_handles_preparation_error(self):
